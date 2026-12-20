@@ -30,6 +30,20 @@ def create_db_and_tables() -> None:
     SQLModel.metadata.create_all(engine)
 
 
+def run_migrations() -> None:
+    """เพิ่มคอลัมน์ใหม่ให้ฐานข้อมูลเดิมแบบ idempotent (create_all ไม่ ALTER ตารางที่มีอยู่)
+
+    ใช้เฉพาะ PostgreSQL · SQLite (เทส) สร้างตารางใหม่ทุกครั้งอยู่แล้วจึงข้าม
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE customer ADD COLUMN IF NOT EXISTS tel VARCHAR NOT NULL DEFAULT ''"))
+        # "user" เป็นคำสงวนของ PostgreSQL ต้องครอบด้วยอัญประกาศคู่
+        conn.execute(text('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS roles VARCHAR NOT NULL DEFAULT \'\''))
+
+
 def get_session():
     """Dependency ของ FastAPI: เปิด Session ต่อหนึ่งคำขอ"""
     with Session(engine) as session:

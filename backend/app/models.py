@@ -75,7 +75,8 @@ class User(SQLModel, table=True):
     email: str = Field(index=True)
     full_name: str
     title: str
-    role: Role = Field(index=True)
+    role: Role = Field(index=True)              # สิทธิ์หลัก (ใช้เลือกมุมมองแดชบอร์ด/แสดงผล)
+    roles: str = ""                             # สิทธิ์ทั้งหมดคั่นด้วย , เช่น "sales,driver" (ว่าง = ใช้ role เดี่ยว)
     active: bool = True
     last_login: str | None = None
     # หมายเหตุ: ระบบจริงต้องเก็บเป็นแฮช ไม่ใช่ข้อความธรรมดา
@@ -91,6 +92,8 @@ class Customer(SQLModel, table=True):
     tax_id: str
     address: str
     email: str
+    tel: str = ""                               # เบอร์โทรศัพท์
+    vat_out: float = 7.0                        # % VAT ขายของลูกค้า (ดึงตอนออกเอกสาร)
 
 
 class ShipAddress(SQLModel, table=True):
@@ -275,3 +278,95 @@ class StockMovement(SQLModel, table=True):
     product_id: str = Field(foreign_key="product.id", index=True)
     move_type: MoveType
     qty: int                                   # บวก = เข้า, ลบ = ออก
+
+
+# ============================================================
+#  ระบบเอกสารธุรกิจแบบใหม่ (อ้างอิง System Test SD-01..04)
+#  สายงาน QT -> INV -> RE -> DO + เงื่อนไข pay_first / ship_first
+# ============================================================
+class DocType(str, Enum):
+    QT = "QT"     # ใบเสนอราคา
+    INV = "INV"   # ใบแจ้งหนี้
+    RE = "RE"     # ใบเสร็จรับเงิน
+    DO = "DO"     # ใบส่งของ
+
+
+class TradeTerm(str, Enum):
+    pay_first = "pay_first"      # รับเงินก่อนส่งของ
+    ship_first = "ship_first"    # ส่งของก่อนรับเงิน (เครดิต)
+
+
+class DealStatus(str, Enum):
+    """สถานะของสายงานเอกสาร (business document / deal)"""
+    quote_pending = "quote_pending"            # รอการตัดสินใจ (QT)
+    inv_await_pay = "inv_await_pay"            # รอชำระเงิน (ก่อนส่งของ) — pay_first
+    inv_await_ship = "inv_await_ship"          # รอจัดส่ง (เครดิตส่งของก่อน) — ship_first
+    paid_await_ship = "paid_await_ship"        # ชำระเงินแล้ว / รอคลังจัดส่ง — pay_first
+    out_for_delivery = "out_for_delivery"      # ออกจากคลัง/กำลังนำส่ง — รอฝ่ายจัดส่งยืนยัน
+    shipped_await_pay = "shipped_await_pay"    # จัดส่งแล้ว / รอชำระเงิน — ship_first
+    completed = "completed"                     # เสร็จสิ้น
+    void = "void"                               # ยกเลิก
+
+
+class AuditType(str, Enum):
+    """ประเภทรายการใน Audit Log (ตาม System Test)"""
+    STOCK_OUT = "STOCK_OUT"            # ตัดสต็อกตอนออก INV
+    STOCK_IN = "STOCK_IN"              # รับสินค้าเข้าคลัง
+    VOID_RETURN = "VOID_RETURN"        # คืนสต็อกจากการยกเลิก
+    ADJUST_ADD = "ADJUST_ADD"          # ปรับเพิ่มสต็อก
+    ADJUST_SUBTRACT = "ADJUST_SUBTRACT"  # ปรับลดสต็อก
+    CLAIM_RESTOCK = "CLAIM_RESTOCK"    # เคลมคืนสต็อกพร้อมขาย
+    CLAIM_DAMAGED = "CLAIM_DAMAGED"    # เคลมตัดเป็นของเสีย
+    DELIVERED = "DELIVERED"            # ฝ่ายจัดส่งยืนยันส่งของสำเร็จ
+
+
+class BizDoc(SQLModel, table=True):
+    """สายงานเอกสารธุรกิจ (deal) — หัวของสาย QT/INV/RE/DO 1 ดีล"""
+    no: str = Field(primary_key=True)          # เลขที่เอกสารตั้งต้น (เลข QT หรือ INV)
+    customer_id: str = Field(foreign_key="customer.id", index=True)
+    trade_term: TradeTerm | None = None        # กำหนดตอนออก INV
+    status: DealStatus = Field(default=DealStatus.quote_pending, index=True)
+    created_date: str                           # วันที่ตั้งต้น (ข้อความไทย)
+    vat_rate: float = 7.0                        # % VAT (snapshot ณ วันออกบิล)
+    subtotal: float = 0                          # รวมก่อน VAT
+    vat: float = 0                               # ภาษีมูลค่าเพิ่ม
+    grand_total: float = 0                       # ยอดรวมทั้งสิ้น
+    is_stock_deducted: bool = False              # ตัดสต็อกแล้วหรือยัง
+    void_reason: str | None = None               # สาเหตุการยกเลิก
+    created_by: str = "ฝ่ายขาย"                  # ผู้สร้าง (role/ชื่อ)
+
+
+class BizDocLine(SQLModel, table=True):
+    """บรรทัดสินค้าของดีล"""
+    id: int | None = Field(default=None, primary_key=True)
+    deal_no: str = Field(foreign_key="bizdoc.no", index=True)
+    product_id: str = Field(foreign_key="product.id")
+    qty: int
+    unit_price: float
+    discount: float = 0
+    amount: float = 0                            # (qty*unit_price) - discount
+
+
+class BizPaper(SQLModel, table=True):
+    """เอกสารที่ออกจริงในสาย (QT/INV/RE/DO) — มีเลขที่และอ้างอิงต้นทาง"""
+    id: int | None = Field(default=None, primary_key=True)
+    deal_no: str = Field(foreign_key="bizdoc.no", index=True)
+    no: str = Field(index=True)                 # เลขที่เอกสารใบนี้
+    doc_type: DocType
+    date: str
+    source_no: str | None = None               # เอกสารต้นทางที่ออกต่อมา
+    amount: float = 0
+    created_by: str = "ฝ่ายขาย"
+
+
+class AuditLog(SQLModel, table=True):
+    """บันทึกการเคลื่อนไหว/ตรวจสอบย้อนหลัง (SD-02/03)"""
+    id: int | None = Field(default=None, primary_key=True)
+    at: str                                     # เวลา (ข้อความ)
+    log_type: AuditType = Field(index=True)
+    product_id: str | None = Field(default=None, foreign_key="product.id")
+    qty_change: int = 0                          # บวก = เข้า, ลบ = ออก
+    doc_no: str | None = None                   # เลขที่เอกสารอ้างอิง
+    reason: str | None = None                   # เหตุผล/สาเหตุ
+    checker_name: str | None = None             # ผู้ตรวจเช็ค
+    actor: str = "ระบบ"                         # ผู้ทำรายการ (role/ชื่อ)

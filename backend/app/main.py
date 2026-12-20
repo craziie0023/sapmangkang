@@ -11,9 +11,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session
 
-from .database import create_db_and_tables, engine
-from .routers import auth, dashboard, orders, products, reports, users
-from .seed import seed, seed_reports
+from .database import create_db_and_tables, engine, run_migrations
+from .routers import auth, biz, dashboard, documents, orders, products, reports, stock, users
+from .security import ensure_hashed_passwords
+from .seed import seed, seed_biz, seed_reports
 
 load_dotenv()
 
@@ -22,9 +23,12 @@ load_dotenv()
 async def lifespan(app: FastAPI):
     # ตอนสตาร์ท: สร้างตารางและใส่ข้อมูลตัวอย่าง (ครั้งแรกเท่านั้น)
     create_db_and_tables()
+    run_migrations()            # เพิ่มคอลัมน์ใหม่ให้ฐานเดิมโดยไม่ต้องรีเซ็ต
     with Session(engine) as session:
         seed(session)
         seed_reports(session)   # idempotent: เติมข้อมูลรายงานแม้ฐานเดิม seed แล้ว
+        seed_biz(session)       # idempotent: ข้อมูลตัวอย่างเอกสารธุรกิจใหม่
+        ensure_hashed_passwords(session)   # แปลงรหัสผ่าน plaintext เดิม → แฮช (ครั้งแรก)
     yield
 
 
@@ -45,8 +49,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth.router, dashboard.router, products.router, orders.router, reports.router, users.router):
+for r in (auth.router, dashboard.router, products.router, orders.router, reports.router, users.router, documents.router, biz.router, stock.router):
     app.include_router(r)
+
+
+@app.get("/", tags=["health"])
+def root() -> dict:
+    return {
+        "status": "ok",
+        "service": "sapmangkang-backend",
+        "docs": "/docs",
+        "health": "/api/health",
+    }
 
 
 @app.get("/api/health", tags=["health"])

@@ -11,11 +11,13 @@ from sqlmodel import Session, select
 from ..database import get_session
 from ..models import (
     Claim, Customer, DeliveryRound, Document, Installment, Order, OrderHistory,
-    OrderLine, OrderStatus, PayState, Product, ShipAddress,
+    OrderLine, OrderStatus, PayState, Product, Role, ShipAddress, User,
 )
 from ..schemas import PaymentRequest
+from ..security import get_current_user, require_roles
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
+sales_only = require_roles(Role.sales)
 
 CHANNEL_TH = {"cash": "เงินสด", "transfer": "โอนเงิน", "cheque": "เช็ค"}
 
@@ -67,6 +69,7 @@ def list_orders(
     session: Session = Depends(get_session),
     status: OrderStatus | None = None,
     customer: str | None = None,
+    _: User = Depends(get_current_user),
 ) -> list[dict]:
     rows = session.exec(select(Order)).all()
     if status:
@@ -81,7 +84,7 @@ def list_orders(
 
 
 @router.get("/{order_id}")
-def get_order(order_id: str, session: Session = Depends(get_session)) -> dict:
+def get_order(order_id: str, session: Session = Depends(get_session), _: User = Depends(get_current_user)) -> dict:
     """คืน Order + OrderDetail รวมกัน ด้วยคีย์แบบหน้าบ้าน (pays, dl, rounds, docs, claims, hist ...)"""
     o = session.get(Order, order_id)
     if not o:
@@ -110,7 +113,7 @@ def get_order(order_id: str, session: Session = Depends(get_session)) -> dict:
 
 
 @router.post("/{order_id}/payments")
-def confirm_payment(order_id: str, body: PaymentRequest, session: Session = Depends(get_session)) -> dict:
+def confirm_payment(order_id: str, body: PaymentRequest, session: Session = Depends(get_session), _: User = Depends(sales_only)) -> dict:
     """ยืนยันรับเงินของงวดที่ระบุ แล้วออกใบเสร็จรับเงิน/ใบกำกับภาษี (ย้อนกลับไม่ได้)
 
     กติกาที่บังคับที่หลังบ้าน: ออกเลขเอกสาร + คำนวณ VAT + ตัด/จองสต็อก ในทรานแซกชันเดียว

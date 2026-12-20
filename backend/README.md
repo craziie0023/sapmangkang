@@ -51,18 +51,24 @@ uvicorn app.main:app --reload
 ```
 backend/
 ├── requirements.txt
-├── .env.example           ← ตัวอย่างค่าเชื่อมต่อ (คัดลอกเป็น .env)
+├── requirements-dev.txt   ← ไลบรารีทดสอบ (pytest, httpx)
+├── .env.example           ← ตัวอย่างค่าเชื่อมต่อ/ความปลอดภัย (คัดลอกเป็น .env)
+├── tests/                 ← ชุดทดสอบ pytest (auth/RBAC + กติกาสต็อก)
 └── app/
     ├── database.py        ← engine, create_db_and_tables(), get_session()
     ├── models.py          ← ตารางทั้งหมด (SQLModel) ตรงกับ types.ts
     ├── schemas.py         ← รูปแบบข้อมูลรับเข้า (create/update/login/payment)
+    ├── security.py        ← แฮชรหัสผ่าน (PBKDF2) + โทเคน (HMAC) + ตรวจสิทธิ์ตามบทบาท
     ├── seed.py            ← ข้อมูลตัวอย่างชุดเดียวกับ Mockup
     ├── main.py            ← แอป FastAPI + CORS + รวม router
     └── routers/
-        ├── auth.py        ← POST /api/auth/login (A-01, ไม่มี 2FA)
+        ├── auth.py        ← POST /api/auth/login (คืนโทเคน) · GET /api/auth/me
         ├── dashboard.py   ← GET  /api/dashboard (A-05)
         ├── products.py    ← สินค้าและสต็อก (C-01)
-        ├── orders.py      ← ออเดอร์/เอกสาร + รับเงิน (B-02/B-05/B-06/B-08)
+        ├── biz.py         ← เอกสารธุรกิจ QT→INV→RE→DO + ยกเลิก (SD-01/02)
+        ├── stock.py       ← งานคลัง: รับเข้า/ปรับปรุง/เคลม + Audit (SD-03)
+        ├── reports.py     ← รายงาน D-01..D-05 + เปรียบเทียบ 3 ปี (SD-04)
+        ├── orders.py      ← ออเดอร์/เอกสาร + รับเงิน (ของเดิม)
         └── users.py       ← สมาชิก (E-04)
 ```
 

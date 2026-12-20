@@ -22,7 +22,8 @@ def seed(session: Session) -> None:
         ("khun.se", "se@sm-factory.example", "คุณเส", "เจ้าของกิจการ", m.Role.owner, True, "วันนี้ 09:12"),
         ("somying", "somying@sm-factory.example", "สมหญิง ใจดี", "ฝ่ายขาย", m.Role.sales, True, "วันนี้ 08:40"),
         ("somchai", "somchai@sm-factory.example", "สมชาย รักงาน", "ฝ่ายคลังสินค้า", m.Role.wh, True, "เมื่อวาน 17:05"),
-        ("somsak", "somsak@sm-factory.example", "สมศักดิ์ ส่งไว", "ฝ่ายจัดส่ง", m.Role.driver, False, "19 พ.ย. 2569 16:40"),
+        ("somsak", "somsak@sm-factory.example", "สมศักดิ์ ส่งไว", "ฝ่ายจัดส่ง", m.Role.driver, True, "19 พ.ย. 2569 16:40"),
+        ("arun.p", "arun@sm-factory.example", "อรุณ หยุดพัก", "ฝ่ายจัดส่ง", m.Role.driver, False, "2 พ.ย. 2569 10:15"),
     ]
     for u, email, name, title, role, active, last in users:
         session.add(m.User(username=u, email=email, full_name=name, title=title, role=role, active=active, last_login=last))
@@ -134,17 +135,19 @@ def seed_reports(session: Session) -> None:
     แยกออกมาและ idempotent เพื่อให้ฐานข้อมูลที่ seed ข้อมูลหลักไปแล้ว
     ยังได้ข้อมูลรายงานเพิ่ม โดยไม่ต้องสร้างฐานใหม่
     """
-    # D-01: ยอดขายรายเดือนแยกปี (0=ม.ค. … 11=ธ.ค.)
-    if not session.exec(select(m.SalesByMonth)).first():
-        sales_year = {
-            2569: [35400, 41800, 39600, 44100, 47900, 32500, 36800, 42300, 40700, 44450, 48265, 0],
-            2568: [31200, 36500, 37900, 39800, 41200, 33900, 34100, 38800, 39900, 41600, 42100, 38200],
-        }
-        orders_year = {
-            2569: [88, 104, 99, 110, 121, 82, 93, 106, 101, 112, 121, 0],
-            2568: [79, 90, 95, 101, 106, 86, 88, 97, 99, 104, 108, 96],
-        }
-        for yr in (2569, 2568):
+    # D-01: ยอดขายรายเดือนแยกปี (0=ม.ค. … 11=ธ.ค.) — เพิ่มทีละปีแบบ idempotent
+    sales_year = {
+        2569: [35400, 41800, 39600, 44100, 47900, 32500, 36800, 42300, 40700, 44450, 48265, 0],
+        2568: [31200, 36500, 37900, 39800, 41200, 33900, 34100, 38800, 39900, 41600, 42100, 38200],
+        2567: [27800, 30100, 32400, 34900, 36200, 29700, 30500, 33100, 34800, 36900, 38400, 35600],
+    }
+    orders_year = {
+        2569: [88, 104, 99, 110, 121, 82, 93, 106, 101, 112, 121, 0],
+        2568: [79, 90, 95, 101, 106, 86, 88, 97, 99, 104, 108, 96],
+        2567: [71, 78, 83, 90, 94, 80, 82, 88, 92, 97, 101, 93],
+    }
+    for yr in (2569, 2568, 2567):
+        if not session.exec(select(m.SalesByMonth).where(m.SalesByMonth.year == yr)).first():
             for mo in range(12):
                 session.add(m.SalesByMonth(year=yr, month=mo, amount=sales_year[yr][mo], orders=orders_year[yr][mo]))
 
@@ -291,3 +294,57 @@ def _seed_details(session: Session) -> None:
     for oid, rows in hist.items():
         for at, user, action in rows:
             session.add(m.OrderHistory(order_id=oid, at=at, user=user, action=action))
+
+
+def seed_biz(session: Session) -> None:
+    """ข้อมูลตัวอย่างระบบเอกสารธุรกิจใหม่ (QT/INV/RE/DO) — idempotent"""
+    if session.exec(select(m.BizDoc)).first():
+        return
+
+    def r2(x: float) -> float:
+        return round(x + 1e-9, 2)
+
+    PER = "256912"
+    TS = "1 ธ.ค. 2569 09:30"
+
+    def make(no, cust, status, term, line_items, date, stock_deduct, papers):
+        sub = 0.0
+        c = session.get(m.Customer, cust)
+        rate = getattr(c, "vat_out", 7.0) or 0.0
+        for pid, qty in line_items:
+            p = session.get(m.Product, pid)
+            amt = r2(p.price * qty)
+            sub += amt
+            session.add(m.BizDocLine(deal_no=no, product_id=pid, qty=qty, unit_price=p.price, discount=0, amount=amt))
+            if stock_deduct:
+                p.onhand -= qty
+                p.available = p.onhand - p.reserved
+                session.add(p)
+                session.add(m.AuditLog(at=TS, log_type=m.AuditType.STOCK_OUT, product_id=pid,
+                                       qty_change=-qty, doc_no=no, reason="ตัดสต็อกตอนออกใบแจ้งหนี้", actor="ฝ่ายขาย"))
+        vat = r2(sub * rate / 100)
+        grand = r2(sub + vat)
+        session.add(m.BizDoc(no=no, customer_id=cust, trade_term=term, status=status, created_date=date,
+                             vat_rate=rate, subtotal=r2(sub), vat=vat, grand_total=grand,
+                             is_stock_deducted=stock_deduct, created_by="ฝ่ายขาย"))
+        for pno, ptype, pdate, psrc in papers:
+            session.add(m.BizPaper(deal_no=no, no=pno, doc_type=ptype, date=pdate, source_no=psrc,
+                                   amount=grand, created_by="ฝ่ายขาย"))
+
+    # ตัวอย่าง 3 สถานะ
+    make(f"QT-{PER}-0001", "C-001", m.DealStatus.quote_pending, None, [("P-002", 3)], "1 ธ.ค. 2569", False,
+         [(f"QT-{PER}-0001", m.DocType.QT, "1 ธ.ค. 2569", None)])
+    make(f"INV-{PER}-0001", "C-002", m.DealStatus.inv_await_pay, m.TradeTerm.pay_first, [("P-003", 2)], "2 ธ.ค. 2569", True,
+         [(f"INV-{PER}-0001", m.DocType.INV, "2 ธ.ค. 2569", None)])
+    make(f"INV-{PER}-0002", "C-003", m.DealStatus.inv_await_ship, m.TradeTerm.ship_first, [("P-004", 2)], "3 ธ.ค. 2569", True,
+         [(f"INV-{PER}-0002", m.DocType.INV, "3 ธ.ค. 2569", None)])
+    # งานรอฝ่ายจัดส่งยืนยัน (out_for_delivery) — pay_first: ออก INV+RE+DO แล้ว รอส่งถึงมือ → ปิดงาน
+    make(f"INV-{PER}-0003", "C-001", m.DealStatus.out_for_delivery, m.TradeTerm.pay_first, [("P-006", 2)], "3 ธ.ค. 2569", True,
+         [(f"INV-{PER}-0003", m.DocType.INV, "3 ธ.ค. 2569", None),
+          (f"RE-{PER}-0001", m.DocType.RE, "3 ธ.ค. 2569", f"INV-{PER}-0003"),
+          (f"DO-{PER}-0001", m.DocType.DO, "3 ธ.ค. 2569", f"RE-{PER}-0001")])
+    # งานรอฝ่ายจัดส่งยืนยัน (out_for_delivery) — ship_first: ออก INV+DO แล้ว รอส่งถึง → ให้ฝ่ายขายออกใบเสร็จต่อ
+    make(f"INV-{PER}-0004", "C-002", m.DealStatus.out_for_delivery, m.TradeTerm.ship_first, [("P-002", 2)], "4 ธ.ค. 2569", True,
+         [(f"INV-{PER}-0004", m.DocType.INV, "4 ธ.ค. 2569", None),
+          (f"DO-{PER}-0002", m.DocType.DO, "4 ธ.ค. 2569", f"INV-{PER}-0004")])
+    session.commit()

@@ -1,0 +1,64 @@
+# รันทั้งระบบด้วย Docker:  docker compose up --build
+# เปิดใช้งาน:  รวมผ่าน Nginx http://localhost:9000  ·  Frontend http://localhost:3000  ·  Backend http://localhost:8000/docs
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: mangkang-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-sapmangkang}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pgdata:/var/lib/postgresql/data/pgdata
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-sapmangkang}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+    container_name: mangkang-backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@db:5432/${DB_NAME:-sapmangkang}
+      SECRET_KEY: ${SECRET_KEY:-dev-insecure-change-me-please}
+      TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-28800}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:9000,http://localhost:3000,http://localhost:5173}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # เว้นว่างไว้: เปิดผ่านพอร์ต 9000 จะเรียก /api/... ผ่าน Nginx · เปิดผ่านพอร์ต 3000 จะเรียกพอร์ต 8000 อัตโนมัติ
+        VITE_API_URL: ${VITE_API_URL:-}
+    container_name: mangkang-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+  nginx:
+    image: nginx:alpine
+    container_name: mangkang-nginx
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./nginx_default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./proxy_params.conf:/etc/nginx/proxy_params:ro
+    depends_on:
+      - frontend
+      - backend
+
+volumes:
+  pgdata:
